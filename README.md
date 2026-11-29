@@ -27,7 +27,7 @@ to the stated bar, never a verdict on nature.
 | `criterion` | The acceptance criterion an experiment declares before it runs (D-131) and `evaluate()`, which yields one SVVRE outcome: `PASS` `PARTIAL` `FAIL` `INCONCLUSIVE` `NOT_APPLICABLE`. A missing bar is never a passed bar. `evaluate_fit()` (0.3.0) judges a fit's diagnostics: no measurement (`fit.converged`, finite `fit.r_squared`, `fit.within_bounds`) → `INCONCLUSIVE` before the bar is read (D-108 A3). |
 | `vocabulary` | The three status axes (D-137), with disjoint literals and no conversion between them. |
 | `epistemic` | Declared ceiling: `fact` / `hypothesis` / `speculation` / `unknown`. Ceilings never rise through the chain. |
-| `gate1` | Gate 1 completeness validator for a gene passport (`gene.json`). |
+| `gate1` | Gate 1 validator for a gene passport (`gene.json`). Since 0.4.0 it checks content, not only presence: a `REPLACE` template marker anywhere is refused, a declared ORCID must pass the ISO 7064 Mod 11-2 check digit (all-zero refused), a port `data_type` must be `scalar`, `series`, `matrix` or `string`. Offline: DOI *existence* is not checked here. |
 | `doi` | DOI normalisation and format gate (a Gate 1 dependency). |
 | `syscall` | Six verbs: `submit_module`, `run`, `digest`, `claim`, `export`, `attest`. REST today; MCP planned. |
 
