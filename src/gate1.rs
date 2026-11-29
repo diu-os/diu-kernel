@@ -16,6 +16,25 @@ use crate::doi::{is_valid_doi_format, normalize_doi};
 const MIN_PROTECTED_LEN: usize = 40;
 const MIN_VERIFICATION_LEN: usize = 20;
 const NUMERIC_PORT_TYPES: [&str; 3] = ["scalar", "series", "matrix"];
+/// Q-677 — the port vocabulary (mirror `PORT_DATA_TYPES` in the builder).
+const PORT_DATA_TYPES: [&str; 4] = ["scalar", "series", "matrix", "string"];
+/// Q-677 — the passport blocks scanned for template placeholders. Engine payload, Gate 2
+/// seals and anything else riding on the draft are deliberately out of scope.
+const PASSPORT_BLOCKS: [&str; 8] = [
+    "identity",
+    "scientific_purpose",
+    "mathematical_model",
+    "inputs",
+    "outputs",
+    "epistemic",
+    "known_limitations",
+    "verification_test",
+];
+
+/// Q-677 — ORCID with a valid shape but a wrong ISO 7064 Mod 11-2 check digit (or the
+/// all-zero body). Byte-identical to the TypeScript mirror.
+pub const GATE1_ORCID_CHECKSUM: &str =
+    "author_orcid check digit does not match (ISO 7064 Mod 11-2, Q-677)";
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Gate1Failure {
@@ -76,6 +95,43 @@ fn port_unit_required_message(block_id: &str, key: &str) -> String {
     format!("{block_id}.{key}: numeric port must declare unit (Q-97)")
 }
 
+/// Q-677 — port `data_type` outside the vocabulary (mirror validateGate1.ts).
+fn port_data_type_message(block_id: &str, key: &str, data_type: &str) -> String {
+    format!(
+        "{block_id}.{key}: data_type `{data_type}` must be one of: scalar, series, matrix, string (Q-677)"
+    )
+}
+
+/// Q-677 — a template marker: the trimmed text starts with the word REPLACE (any case),
+/// followed by nothing or a non-letter. "Replacement dynamics…" is a real sentence.
+fn is_placeholder(text: &str) -> bool {
+    let t = text.trim_start();
+    let Some(head) = t.get(..7) else {
+        return false;
+    };
+    head.eq_ignore_ascii_case("replace") && !t[7..].chars().next().is_some_and(char::is_alphabetic)
+}
+
+fn collect_placeholders(value: &Value, path: &str, failures: &mut Vec<Gate1Failure>) {
+    match value {
+        Value::String(s) if is_placeholder(s) => failures.push(fail(
+            path,
+            &format!("{path} still holds template placeholder text (REPLACE, Q-677)"),
+        )),
+        Value::Array(items) => {
+            for (i, item) in items.iter().enumerate() {
+                collect_placeholders(item, &format!("{path}[{i}]"), failures);
+            }
+        }
+        Value::Object(map) => {
+            for (k, v) in map {
+                collect_placeholders(v, &format!("{path}.{k}"), failures);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// D-070 N6 / Q-96 — retracted `source_doi`. Deliberately free of interpolation: the message
 /// must stay byte-identical to the TypeScript mirror, so retraction details travel in the
 /// `evidence` field of the 422 body instead.
@@ -111,6 +167,13 @@ fn validate_ports(ports: Option<&Vec<Value>>, block_id: &str, failures: &mut Vec
             .and_then(|v| v.as_str())
             .map(str::trim)
             .unwrap_or("scalar");
+        if !PORT_DATA_TYPES.contains(&data_type.to_ascii_lowercase().as_str()) {
+            failures.push(fail(
+                block_id,
+                &port_data_type_message(block_id, key, data_type),
+            ));
+            continue;
+        }
         if port_needs_unit(data_type) {
             let unit = port
                 .get("unit")
@@ -184,31 +247,32 @@ pub fn validate_gate1(doc: &Value, options: ValidateGate1Options) -> Vec<Gate1Fa
         failures.push(fail("identity.title", "title must be ≤ 120 characters"));
     }
 
-    if options.subscription_tier >= 2 {
-        let waived = doc
-            .get("identity")
-            .and_then(|v| v.get("author_orcid_waived"))
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-        if !waived {
-            let orcid = doc
-                .get("identity")
-                .and_then(|v| v.get("author_orcid"))
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .unwrap_or("");
-            if orcid.is_empty() {
-                failures.push(fail(
-                    "identity.author_orcid",
-                    "author ORCID required for Research tier",
-                ));
-            } else if !regex_lite_orcid(orcid) {
-                failures.push(fail(
-                    "identity.author_orcid",
-                    "author_orcid must be a valid ORCID format",
-                ));
-            }
+    // Q-677 — a declared ORCID is checked at every tier; only the REQUIREMENT is tier ≥ 2.
+    let waived = doc
+        .get("identity")
+        .and_then(|v| v.get("author_orcid_waived"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let orcid = doc
+        .get("identity")
+        .and_then(|v| v.get("author_orcid"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .unwrap_or("");
+    if orcid.is_empty() {
+        if options.subscription_tier >= 2 && !waived {
+            failures.push(fail(
+                "identity.author_orcid",
+                "author ORCID required for Research tier",
+            ));
         }
+    } else if !regex_lite_orcid(orcid) {
+        failures.push(fail(
+            "identity.author_orcid",
+            "author_orcid must be a valid ORCID format",
+        ));
+    } else if !valid_orcid(orcid) {
+        failures.push(fail("identity.author_orcid", GATE1_ORCID_CHECKSUM));
     }
 
     if trimmed_len(doc.get("scientific_purpose").and_then(|v| v.as_str())) < MIN_PROTECTED_LEN {
@@ -329,11 +393,44 @@ pub fn validate_gate1(doc: &Value, options: ValidateGate1Options) -> Vec<Gate1Fa
         ));
     }
 
+    for block in PASSPORT_BLOCKS {
+        if let Some(v) = doc.get(block) {
+            collect_placeholders(v, block, &mut failures);
+        }
+    }
+
     failures
 }
 
 pub fn gate1_passes(doc: &Value, options: ValidateGate1Options) -> bool {
     validate_gate1(doc, options).is_empty()
+}
+
+/// ISO 7064 Mod 11-2 check character over the first 15 ORCID digits (ORCID support doc
+/// "Structure of the ORCID identifier"). `base15` must be exactly 15 ASCII digits.
+fn orcid_check_digit(base15: &str) -> char {
+    let total = base15
+        .bytes()
+        .fold(0u32, |acc, b| (acc + u32::from(b - b'0')) * 2);
+    match (12 - total % 11) % 11 {
+        10 => 'X',
+        d => char::from(b'0' + d as u8),
+    }
+}
+
+/// Q-677 — format + check digit + the all-zero body. `0000-0000-0000-0000` itself fails
+/// the check digit (fifteen zeros → `1`), but `0000-0000-0000-0001` would pass it, so the
+/// zero body is refused explicitly.
+fn valid_orcid(orcid: &str) -> bool {
+    if !regex_lite_orcid(orcid) {
+        return false;
+    }
+    let compact: String = orcid.chars().filter(|c| *c != '-').collect();
+    let (base, check) = compact.split_at(15);
+    if base.bytes().all(|b| b == b'0') {
+        return false;
+    }
+    check.eq_ignore_ascii_case(&orcid_check_digit(base).to_string())
 }
 
 fn regex_lite_orcid(orcid: &str) -> bool {
@@ -471,6 +568,200 @@ mod tests {
             assert_eq!(messages.len(), 1, "one DOI failure at a time");
             assert_ne!(messages[0], GATE1_Q96_RETRACTED_DOI);
         }
+    }
+
+    // ── Q-677 (P0-INT-3 A1) — Gate 1 checks content, not only presence ───────────
+
+    /// The exact skeleton `diu new` writes (tools/diu-cli `cmd_new`), with the empty ORCID
+    /// and DOI it ships. Kept in sync by hand: if the CLI template changes, change this too.
+    fn diu_new_template() -> Value {
+        json!({
+            "identity": {
+                "module_id": "my_gene",
+                "version": "0.1.0",
+                "title": "REPLACE: human-readable module title (≤ 120 chars)",
+                "author_orcid": ""
+            },
+            "scientific_purpose": "REPLACE: what scientific question this gene answers and why the model form is appropriate (min 40 chars — protected block).",
+            "mathematical_model": {
+                "equations": ["REPLACE: governing equation(s) as KaTeX, e.g. \\frac{dN}{dt} = rN(1 - N/K)"],
+                "source_doi": ""
+            },
+            "inputs": [
+                { "key": "example_param", "data_type": "scalar", "unit": "REPLACE: physical unit (Q-97)" }
+            ],
+            "outputs": [
+                { "key": "example_series", "data_type": "series", "unit": "REPLACE: physical unit (Q-97)" }
+            ],
+            "epistemic": { "default_type": "hypothesis", "max_confidence": "hypothesis" },
+            "known_limitations": "REPLACE: domain of validity and what the model deliberately ignores (min 40 chars — protected block).",
+            "verification_test": "REPLACE: one reproducible check (min 20 chars)."
+        })
+    }
+
+    /// Template with only the empty ORCID/DOI filled: what an author who "just made it pass"
+    /// would submit before this change. Every remaining string is still a REPLACE marker.
+    fn diu_new_template_with_ids() -> Value {
+        let mut doc = diu_new_template();
+        doc["identity"]["author_orcid"] = json!("0000-0002-1825-0097");
+        doc["mathematical_model"]["source_doi"] = json!("10.1126/science.171.3969.385");
+        doc
+    }
+
+    #[test]
+    fn q677_diu_new_template_unedited_fails() {
+        assert!(!gate1_passes(&diu_new_template(), research_opts()));
+        let doc = diu_new_template_with_ids();
+        let failures = validate_gate1(&doc, research_opts());
+        let placeholders: Vec<&str> = failures
+            .iter()
+            .filter(|f| f.message.contains("REPLACE"))
+            .map(|f| f.block_id.as_str())
+            .collect();
+        for path in [
+            "identity.title",
+            "scientific_purpose",
+            "mathematical_model.equations[0]",
+            "inputs[0].unit",
+            "outputs[0].unit",
+            "known_limitations",
+            "verification_test",
+        ] {
+            assert!(
+                placeholders.contains(&path),
+                "{path} not flagged: {failures:?}"
+            );
+        }
+        assert!(!gate1_passes(&doc, research_opts()));
+    }
+
+    #[test]
+    fn q677_placeholder_is_case_insensitive_and_whole_word() {
+        for marker in ["replace me", "Replace: x", "  REPLACE", "replace"] {
+            let mut doc = minimal_doc(json!("10.1126/science.171.3969.385"));
+            doc["outputs"][0]["unit"] = json!(marker);
+            assert!(
+                validate_gate1(&doc, research_opts())
+                    .iter()
+                    .any(|f| f.block_id == "outputs[0].unit"),
+                "`{marker}` must be flagged"
+            );
+        }
+        // A real sentence that merely starts with the word stem is not a placeholder.
+        let mut doc = minimal_doc(json!("10.1126/science.171.3969.385"));
+        doc["scientific_purpose"] =
+            json!("Replacement dynamics of resident species under invasion pressure.");
+        assert!(gate1_passes(&doc, research_opts()));
+    }
+
+    #[test]
+    fn q677_orcid_check_digit_rejects_fake() {
+        for fake in [
+            "0000-0001-2345-6788", // check digit is 9 (…-6789 itself is checksum-valid)
+            "1111-2222-3333-4444",
+            "0000-0002-1825-0098", // documented example with last digit changed
+        ] {
+            let mut doc = minimal_doc(json!("10.1126/science.171.3969.385"));
+            doc["identity"]["author_orcid"] = json!(fake);
+            let failures = validate_gate1(&doc, research_opts());
+            assert!(
+                failures
+                    .iter()
+                    .any(|f| f.block_id == "identity.author_orcid"),
+                "`{fake}` must fail the ISO 7064 check digit"
+            );
+        }
+        // Valid check digits, including the X case (ORCID's own documentation examples).
+        for real in ["0000-0002-1825-0097", "0000-0002-1694-233X"] {
+            let mut doc = minimal_doc(json!("10.1126/science.171.3969.385"));
+            doc["identity"]["author_orcid"] = json!(real);
+            assert!(gate1_passes(&doc, research_opts()), "`{real}` must pass");
+        }
+    }
+
+    #[test]
+    fn q677_all_zero_orcid_is_refused_even_with_valid_check_digit() {
+        // 0000-0000-0000-0000 does NOT pass ISO 7064 Mod 11-2 (the check digit of fifteen
+        // zeros is 1). 0000-0000-0000-0001 does — so the zero body is refused on its own.
+        assert_eq!(orcid_check_digit("000000000000000"), '1');
+        for zero in ["0000-0000-0000-0000", "0000-0000-0000-0001"] {
+            let mut doc = minimal_doc(json!("10.1126/science.171.3969.385"));
+            doc["identity"]["author_orcid"] = json!(zero);
+            assert!(
+                validate_gate1(&doc, research_opts())
+                    .iter()
+                    .any(|f| f.block_id == "identity.author_orcid"),
+                "`{zero}` must be refused"
+            );
+        }
+    }
+
+    #[test]
+    fn q677_declared_orcid_is_checked_at_every_tier() {
+        // Laboratory tier may omit the ORCID, but one that IS declared is shown as the
+        // author's identity and must be real-shaped and checksum-valid.
+        let lab = ValidateGate1Options {
+            subscription_tier: 1,
+            ..Default::default()
+        };
+        let mut doc = minimal_doc(json!("10.1126/science.171.3969.385"));
+        doc["identity"]["author_orcid"] = json!("");
+        assert!(
+            gate1_passes(&doc, lab),
+            "omitted ORCID stays fine below tier 2"
+        );
+        for fake in ["0000-0002-1825-0098", "not-an-orcid"] {
+            doc["identity"]["author_orcid"] = json!(fake);
+            assert!(!gate1_passes(&doc, lab), "`{fake}` must fail at tier 1");
+        }
+        doc["identity"]["author_orcid"] = json!("0000-0002-1825-0097");
+        assert!(gate1_passes(&doc, lab));
+    }
+
+    #[test]
+    fn q677_port_data_type_outside_vocabulary_fails() {
+        let mut doc = minimal_doc(json!("10.1126/science.171.3969.385"));
+        doc["inputs"] = json!([{ "key": "r", "data_type": "banana", "unit": "1/time" }]);
+        let failures = validate_gate1(&doc, research_opts());
+        assert!(
+            failures
+                .iter()
+                .any(|f| f.block_id == "inputs" && f.message.contains("data_type")),
+            "{failures:?}"
+        );
+        // `string` is in the vocabulary and needs no unit.
+        doc["inputs"] = json!([{ "key": "label", "data_type": "string" }]);
+        assert!(gate1_passes(&doc, research_opts()));
+        // matrix needs a unit, like scalar/series.
+        doc["inputs"] = json!([{ "key": "m", "data_type": "matrix" }]);
+        assert!(!gate1_passes(&doc, research_opts()));
+    }
+
+    #[test]
+    fn q677_honest_filled_passport_passes() {
+        let doc = json!({
+            "identity": {
+                "module_id": "logistic_growth",
+                "version": "0.1.0",
+                "title": "Logistic population growth",
+                "author_orcid": "0000-0002-1825-0097"
+            },
+            "scientific_purpose": "Single-species growth limited by carrying capacity; tests whether a census series saturates.",
+            "mathematical_model": {
+                "equations": ["\\frac{dN}{dt} = rN\\left(1 - \\frac{N}{K}\\right)"],
+                "source_doi": "10.1126/science.171.3969.385"
+            },
+            "inputs": [
+                { "key": "r", "data_type": "scalar", "unit": "1/year" },
+                { "key": "K", "data_type": "scalar", "unit": "individuals" }
+            ],
+            "outputs": [{ "key": "N", "data_type": "series", "unit": "individuals" }],
+            "epistemic": { "default_type": "hypothesis", "max_confidence": "hypothesis" },
+            "known_limitations": "No age structure, no stochasticity, no time delay in density dependence.",
+            "verification_test": "At N = K the derivative is zero for any r > 0."
+        });
+        let failures = validate_gate1(&doc, research_opts());
+        assert!(failures.is_empty(), "{failures:?}");
     }
 
     #[test]
