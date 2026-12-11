@@ -320,11 +320,17 @@ pub enum NoMeasurement {
     /// `fit.within_bounds` is not `1`: the parameters left the model domain.
     #[serde(rename = "out_of_domain")]
     OutOfDomain,
+    /// `fit.stalled` is `1` and `fit.gradient_norm` is exactly `0` (D-143): the
+    /// solver stopped because it saw no change in the model at all — a dead zone
+    /// of the parameterisation, not a minimum. Checked right after `converged`.
+    #[serde(rename = "no_gradient")]
+    NoGradient,
 }
 
 /// Whether a fit's diagnostics are a measurement at all (D-108 A3/A3b).
 ///
-/// Reads exactly three keys of `measurements`: `fit.converged` and
+/// Reads `fit.converged`, `fit.stalled`, `fit.gradient_norm` (D-143; both
+/// optional — absent means "not reported") and
 /// `fit.within_bounds` (numbers, `1` = yes, `0` = no) and `fit.r_squared` (a
 /// finite number; a non-finite R² travels as JSON `null`). A converged,
 /// in-domain fit with a finite R² is a measurement even when R² ≤ 0 — the model
@@ -340,6 +346,12 @@ pub fn fit_no_measurement(measurements: &serde_json::Value) -> Option<NoMeasurem
     };
     if num("converged") != Some(1.0) {
         return Some(NoMeasurement::NotConverged);
+    }
+    // D-143: "converged" by orthogonality with a gradient that is exactly zero is
+    // the solver not seeing the model, not the model fitting. Absent fields (runs
+    // recorded before D-143) keep the old reading: K-7, no retroactive change.
+    if num("stalled") == Some(1.0) && num("gradient_norm") == Some(0.0) {
+        return Some(NoMeasurement::NoGradient);
     }
     if !num("r_squared").is_some_and(f64::is_finite) {
         return Some(NoMeasurement::RSquaredNotFinite);
@@ -639,6 +651,37 @@ mod tests {
             Some(NoMeasurement::NotConverged),
             "no diagnostics at all is no measurement"
         );
+    }
+
+    // D-143: a stalled solver with an exactly-zero gradient did not measure.
+    #[test]
+    fn fit_no_measurement_no_gradient_is_not_a_measurement() {
+        let m = |stalled: f64, g: f64| {
+            json!({ "fit": { "r_squared": -0.227, "iterations": 3.0, "converged": 1.0,
+                             "within_bounds": 1.0, "stalled": stalled, "gradient_norm": g } })
+        };
+        assert_eq!(
+            fit_no_measurement(&m(1.0, 0.0)),
+            Some(NoMeasurement::NoGradient)
+        );
+        assert_eq!(
+            fit_no_measurement(&m(1.0, 0.87)),
+            None,
+            "orthogonal at a real minimum"
+        );
+        assert_eq!(
+            fit_no_measurement(&m(0.0, 0.0)),
+            None,
+            "ftol/xtol convergence"
+        );
+        // Before D-143 the fields were not written: unchanged reading (K-7).
+        assert_eq!(fit_no_measurement(&diag(json!(-0.227), 1.0, 1.0)), None);
+        // Not converged still wins.
+        let nc = json!({ "fit": { "r_squared": 0.1, "converged": 0.0, "within_bounds": 1.0,
+                                  "stalled": 1.0, "gradient_norm": 0.0 } });
+        assert_eq!(fit_no_measurement(&nc), Some(NoMeasurement::NotConverged));
+        let bar = CriterionSet::default();
+        assert_eq!(evaluate_fit(&bar, &m(1.0, 0.0)), Outcome::Inconclusive);
     }
 
     #[test]

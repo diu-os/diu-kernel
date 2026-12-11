@@ -120,6 +120,10 @@ pub struct ModuleManifest {
     pub equations: &'static [&'static str],
     pub phase_portraits: &'static [PhasePortrait],
     pub provenance: Provenance,
+    /// D-143: where the free parameters of a fittable gene may be fitted, one rule
+    /// per free parameter in order (`crate::fit_domain::validate_rules`). Empty for
+    /// a gene the platform does not fit.
+    pub fit_domain: &'static [crate::fit_domain::DomainRule],
     // v1 placeholder slots — always None until their contracts land (D-107/D-042).
     pub standards: Option<&'static [&'static str]>,
     pub verification: Option<&'static [&'static str]>,
@@ -175,6 +179,7 @@ mod tests {
             doi: "",
             citation: "test",
         },
+        fit_domain: &[],
         standards: None,
         verification: None,
         tools: None,
@@ -198,6 +203,7 @@ mod tests {
                 "epistemic",
                 "equations",
                 "execution_class",
+                "fit_domain", // D-143
                 "math_engine",
                 "module_id",
                 "module_version",

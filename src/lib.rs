@@ -64,6 +64,7 @@ pub mod criterion;
 pub mod digest;
 pub mod doi;
 pub mod epistemic;
+pub mod fit_domain;
 pub mod gate1;
 pub mod manifest;
 pub mod syscall;
