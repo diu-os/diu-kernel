@@ -43,14 +43,17 @@ pub enum DomainRule {
         factor: f64,
         why: &'static str,
     },
-    /// `times · key · max(observable) ≥ min`, where `times` is a free parameter
-    /// defined by an earlier rule and `key > 0`. Expresses a dimensionless group
-    /// that must stay away from zero (e.g. Holling saturation `a·h·N`).
-    ProductAboveOverObservedMax {
+    /// `min ≤ times · key · max(observable) ≤ max`, where `times` is a free
+    /// parameter defined by an earlier rule and `key > 0`. Keeps a dimensionless
+    /// group inside a band: for RM the Holling group `a·h·N` neither vanishes
+    /// (linear response, the Lotka–Volterra limit) nor runs away (a fully
+    /// saturated, prey-independent response).
+    ProductWithinOverObservedMax {
         key: &'static str,
         times: &'static str,
         observable: &'static str,
         min: f64,
+        max: f64,
         why: &'static str,
     },
 }
@@ -62,7 +65,7 @@ impl DomainRule {
             DomainRule::Positive { key, .. }
             | DomainRule::Between { key, .. }
             | DomainRule::BelowObservedMax { key, .. }
-            | DomainRule::ProductAboveOverObservedMax { key, .. } => key,
+            | DomainRule::ProductWithinOverObservedMax { key, .. } => key,
         }
     }
 
@@ -70,7 +73,7 @@ impl DomainRule {
     pub fn observable(&self) -> Option<&'static str> {
         match *self {
             DomainRule::BelowObservedMax { observable, .. }
-            | DomainRule::ProductAboveOverObservedMax { observable, .. } => Some(observable),
+            | DomainRule::ProductWithinOverObservedMax { observable, .. } => Some(observable),
             _ => None,
         }
     }
@@ -110,9 +113,13 @@ pub fn validate_rules(free_params: &[&str], rules: &[DomainRule]) -> Result<(), 
                     "fit_domain `{key}`: factor must be a positive number"
                 ));
             }
-            DomainRule::ProductAboveOverObservedMax { times, min, .. } => {
-                if !(min.is_finite() && min > 0.0) {
-                    return Err(format!("fit_domain `{key}`: min must be a positive number"));
+            DomainRule::ProductWithinOverObservedMax {
+                times, min, max, ..
+            } => {
+                if !(min.is_finite() && max.is_finite() && min > 0.0 && min < max) {
+                    return Err(format!(
+                        "fit_domain `{key}`: band [{min}, {max}] must be positive, finite and non-empty"
+                    ));
                 }
                 if !free_params[..i].contains(&times) {
                     return Err(format!(
@@ -177,11 +184,12 @@ pub fn check_point(
                     ));
                 }
             }
-            DomainRule::ProductAboveOverObservedMax {
+            DomainRule::ProductWithinOverObservedMax {
                 key,
                 times,
                 observable,
                 min,
+                max,
                 ..
             } => {
                 let (v, t, m) = (get(key)?, get(times)?, obs(observable)?);
@@ -189,9 +197,9 @@ pub fn check_point(
                     return Err(format!("`{key}` = {v} is not > 0"));
                 }
                 let g = t * v * m;
-                if g.is_nan() || g < min {
+                if g.is_nan() || g < min || g > max {
                     return Err(format!(
-                        "{times} · {key} · max {observable} = {g} is not ≥ {min}"
+                        "{times} · {key} · max {observable} = {g} is not inside [{min}, {max}]"
                     ));
                 }
             }
@@ -213,11 +221,12 @@ mod tests {
             why: "",
         },
         DomainRule::Positive { key: "a", why: "" },
-        DomainRule::ProductAboveOverObservedMax {
+        DomainRule::ProductWithinOverObservedMax {
             key: "h",
             times: "a",
             observable: "n",
             min: 0.1,
+            max: 10.0,
             why: "",
         },
         DomainRule::Between {
@@ -255,11 +264,12 @@ mod tests {
             RM[0],
             RM[1],
             RM[2],
-            DomainRule::ProductAboveOverObservedMax {
+            DomainRule::ProductWithinOverObservedMax {
                 key: "h",
                 times: "d",
                 observable: "n",
                 min: 0.1,
+                max: 10.0,
                 why: "",
             },
             RM[4],
@@ -287,7 +297,12 @@ mod tests {
     #[test]
     fn heuristic_start_is_inside_and_lotka_volterra_limit_is_outside() {
         // Gene heuristic on Hudson Bay: inside.
-        assert!(check_point(RM, &point([1.0, 77.4, 1.0, 0.5, 0.5, 0.25]), &maxima()).is_ok());
+        assert!(check_point(
+            RM,
+            &point([1.0, 77.4, 1.0, 1.0 / 77.4, 0.5, 0.25]),
+            &maxima()
+        )
+        .is_ok());
         // LOCAL-E2E-ALL best unconstrained fit: K = 2534 > 10·77.4.
         let lv = point([0.568, 2534.0, 0.0283, 1.3e-16, 0.914, 0.819]);
         let why = check_point(RM, &lv, &maxima()).unwrap_err();
@@ -297,12 +312,22 @@ mod tests {
         assert!(check_point(RM, &lv_h, &maxima())
             .unwrap_err()
             .contains("a · h"));
+        // The opposite limit: Holling fully saturated (a ≈ 6.5e9, the pre-band fit).
+        let sat = point([2.42, 43.6, 6.5e9, 0.76, 0.249, 0.233]);
+        assert!(check_point(RM, &sat, &maxima())
+            .unwrap_err()
+            .contains("is not inside [0.1, 10]"));
         // Conversion efficiency of 1 or more is outside.
-        assert!(check_point(RM, &point([1.0, 77.4, 1.0, 0.5, 1.0, 0.25]), &maxima()).is_err());
+        assert!(check_point(
+            RM,
+            &point([1.0, 77.4, 1.0, 1.0 / 77.4, 1.0, 0.25]),
+            &maxima()
+        )
+        .is_err());
         // Missing data maximum is refused, not assumed.
         assert!(check_point(
             RM,
-            &point([1.0, 77.4, 1.0, 0.5, 0.5, 0.25]),
+            &point([1.0, 77.4, 1.0, 1.0 / 77.4, 0.5, 0.25]),
             &BTreeMap::new()
         )
         .is_err());
@@ -311,7 +336,8 @@ mod tests {
     #[test]
     fn rules_serialise_with_a_rule_tag() {
         let v = serde_json::to_value(RM[3]).unwrap();
-        assert_eq!(v["rule"], "product_above_over_observed_max");
+        assert_eq!(v["rule"], "product_within_over_observed_max");
+        assert_eq!(v["max"], 10.0);
         assert_eq!(v["times"], "a");
     }
 }
