@@ -18,6 +18,9 @@
 //                   result into a single SVVRE literal. Kernel-resident so the
 //                   CLI, the record path and any federated node reach the same
 //                   verdict from the same bytes.
+//   - `bars`      — the bars the server declares on an author's behalf (D-145).
+//                   Published here so that anyone can look up their value and
+//                   date without trusting the server.
 //   - `epistemic` — the four-value epistemic vocabulary (D-042/D-107):
 //                   fact | hypothesis | speculation | unknown. The ceiling never
 //                   flows upward (no digest, attest, AI answer or review may
@@ -60,6 +63,7 @@
 /// not the gateway binary's `/health` version (D-130 slice 3).
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+pub mod bars;
 pub mod criterion;
 pub mod digest;
 pub mod doi;
