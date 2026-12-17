@@ -4,8 +4,9 @@
 
 `diu-kernel` is the open core of **DIU OS** (Decentralized Intelligent Universe
 Operating System). It holds the invariants every model (gene), run, claim and
-export must satisfy. Anyone can recheck a DIU OS result with this crate alone,
-without our service.
+export must satisfy. With this crate alone, without our service, anyone can recompute
+the data, criterion and evidence digests of a DIU OS export and the outcome of its run
+(see "Recheck an export" below).
 
 **License:** Apache-2.0 (ADR D-124). **Norm:** ADR D-123 (Kernel & Userland), D-131
 (criterion before execution), D-137 (status vocabularies).
@@ -23,7 +24,7 @@ to the stated bar, never a verdict on nature.
 | Module | Contract |
 |---|---|
 | `digest` | `canonical_digest()` — RFC 8785 JCS → SHA-256 → hex. The client never supplies a digest. |
-| `manifest` | Module manifest (D-113): identity, engine binding, typed ports, epistemic ceiling, provenance. Field names are the contract. |
+| `manifest` | Module manifest (D-113): identity, engine binding, typed ports, epistemic ceiling, provenance and, since 0.5.0, `fit_domain`. Field names are the contract. |
 | `criterion` | The acceptance criterion an experiment declares before it runs (D-131) and `evaluate()`, which yields one SVVRE outcome: `PASS` `PARTIAL` `FAIL` `INCONCLUSIVE` `NOT_APPLICABLE`. A missing bar is never a passed bar. `evaluate_fit()` (0.3.0) judges a fit's diagnostics: no measurement (`fit.converged`, finite `fit.r_squared`, `fit.within_bounds`) → `INCONCLUSIVE` before the bar is read (D-108 A3). Since 0.5.0 also `fit.stalled = 1` with `fit.gradient_norm = 0` (the solver saw no change in the model) → `no_gradient`, no measurement (D-143). |
 | `fit_domain` | (0.5.0, D-143) Where a gene's free parameters may be fitted, declared by the gene author in the manifest: `positive`, `between`, `below_observed_max` (a cap tied to the largest observed value, so units never matter), `product_within_over_observed_max` (a dimensionless group kept inside a band). `validate_rules()` — one rule per free parameter, in order; `check_point()` — is a fitted point inside. |
 | `vocabulary` | The three status axes (D-137), with disjoint literals and no conversion between them. |
@@ -62,7 +63,7 @@ A change to the digest algorithm is a major semver bump and requires a new ADR. 
 
 ```toml
 [dependencies]
-diu-kernel = "0.2"
+diu-kernel = "0.5"
 ```
 
 ```rust
@@ -80,6 +81,22 @@ git clone https://github.com/diu-os/diu-kernel.git
 cd diu-kernel
 cargo test
 ```
+
+## Recheck an export
+
+Exports made since D-143 (December 2026) carry what the digests were computed from. Paths are
+in the export manifest:
+
+| Recorded | Recompute with |
+|---|---|
+| `system.run.fit.dataset.content_digest` | `canonical_digest` of `system.run.fit.dataset.raw` (fits only) |
+| `system.spine.criterion_digest` | `canonical_digest` of `system.spine.criterion` |
+| `evidence_digest` of each item in `system.spine.attempts` | `canonical_digest` of its `evidence` object |
+| the outcome of a fit | `evaluate_fit(criterion, evidence.measurements)` |
+
+`content_hash` covers the trajectory itself. Recomputing it takes the CSV, the time grid in
+`system.reexecution` (`dt`, `steps`) and all parameters of the gene, including defaults the
+run did not send. The engines that produce the trajectory are not in this crate.
 
 ## Boundary
 
