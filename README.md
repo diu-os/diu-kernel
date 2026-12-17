@@ -82,6 +82,17 @@ cd diu-kernel
 cargo test
 ```
 
+## Breaking change in 0.5.0
+
+Object members are now sorted as RFC 8785 says: by the UTF-16 units of the bare name
+(ADR D-144). Kernels 0.2–0.4 sorted names together with their quotes. **A digest computed
+with 0.2–0.4 changes if the object has such names:** one name continues another with a space
+or `!` (`hares` and `hares (thousands)`), a name contains a character that JSON escapes, or a
+name contains a character outside the Unicode basic plane. All other digests stay the same.
+
+Known limit: integers beyond 2^53 are hashed digit for digit, while RFC 8785 rounds them to
+a 64-bit float. Write such a number as a string if another JCS library must agree.
+
 ## Recheck an export
 
 Exports made since D-143 (December 2026) carry what the digests were computed from. Paths are
