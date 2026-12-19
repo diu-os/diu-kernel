@@ -110,6 +110,10 @@ in the export manifest:
 `system.reexecution` (`dt`, `steps`) and all parameters of the gene, including defaults the
 run did not send. The engines that produce the trajectory are not in this crate.
 
+To check an export without Rust and without this crate, use
+[`github.com/diu-os/recheck`](https://github.com/diu-os/recheck): one Python file, standard
+library only. It recomputes every digest and, for Rosenzweig-MacArthur, solves the model again.
+
 ## Boundary
 
 - **Kernel (this crate)** — Apache-2.0, inspectable verifier.
