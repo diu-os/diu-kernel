@@ -38,6 +38,29 @@ pub fn calibration_criterion() -> CriterionSet {
     }
 }
 
+/// The built-in bar of the worst series (D-147): the lowest R² among the fitted
+/// series, `metrics.r2_min`, is at least 0.5. The model explains at least half of
+/// the variance of every series, not of all of them taken together. A judgement of
+/// the platform, not a standard.
+pub const R2_MIN_ACCEPTANCE: f64 = 0.5;
+
+/// The whole built-in criterion of a fit recorded with evidence schema
+/// `diu.evidence/2`: `metrics.r2_min ≥ R2_MIN_ACCEPTANCE`.
+///
+/// [`calibration_criterion`] stays for the experiments that were declared with it.
+/// It reads one R² over all series together, and that number is close to 1 on pure
+/// noise when the series live on different levels.
+pub fn worst_series_criterion() -> CriterionSet {
+    CriterionSet {
+        all: vec![Criterion {
+            metric: "metrics.r2_min".to_string(),
+            op: Comparison::Ge,
+            threshold: R2_MIN_ACCEPTANCE,
+            tolerance: None,
+        }],
+    }
+}
+
 /// Where a bar can be looked up by someone who does not trust the server.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct BarSource {
@@ -53,6 +76,13 @@ pub const CALIBRATION_SOURCE: BarSource = BarSource {
     crate_name: "diu-kernel",
     version: crate::VERSION,
     constant: "bars::R2_ACCEPTANCE",
+};
+
+/// The source of [`worst_series_criterion`] in this build of the kernel.
+pub const WORST_SERIES_SOURCE: BarSource = BarSource {
+    crate_name: "diu-kernel",
+    version: crate::VERSION,
+    constant: "bars::R2_MIN_ACCEPTANCE",
 };
 
 #[cfg(test)]
@@ -79,6 +109,60 @@ mod tests {
                 "crate": env!("CARGO_PKG_NAME"),
                 "version": env!("CARGO_PKG_VERSION"),
                 "constant": "bars::R2_ACCEPTANCE",
+            })
+        );
+    }
+
+    // D-147: the bar of the worst series. Frozen from its first release, like the
+    // one above.
+    #[test]
+    fn the_worst_series_criterion_keeps_its_digest() {
+        let criterion = worst_series_criterion();
+        criterion.validate().unwrap();
+        assert_eq!(
+            criterion.digest().unwrap(),
+            "4f7b89399d5faa612b139c8bfea708820bc7161b399969124bfbd5d062af21e1"
+        );
+        assert_ne!(
+            criterion.digest().unwrap(),
+            calibration_criterion().digest().unwrap()
+        );
+    }
+
+    // What the bar is for (N10-AUDIT-1, F1): a high overall R² does not carry a
+    // series the model does not describe. A series without R² leaves the bar
+    // without its number, and that is never a pass.
+    #[test]
+    fn the_worst_series_decides() {
+        use crate::criterion::{evaluate_fit, Outcome};
+        let fit = serde_json::json!({
+            "r_squared": 0.9996, "converged": 1.0, "within_bounds": 1.0
+        });
+        let outcome = |metrics: serde_json::Value| {
+            evaluate_fit(
+                &worst_series_criterion(),
+                &serde_json::json!({ "fit": fit, "metrics": metrics }),
+            )
+        };
+        assert_eq!(outcome(serde_json::json!({ "r2_min": 0.5 })), Outcome::Pass);
+        assert_eq!(
+            outcome(serde_json::json!({ "r2_min": -15.1 })),
+            Outcome::Fail
+        );
+        assert_eq!(
+            outcome(serde_json::json!({ "series": { "n": { "rmse": 1.0 } } })),
+            Outcome::NotApplicable
+        );
+    }
+
+    #[test]
+    fn the_worst_series_source_names_this_crate() {
+        assert_eq!(
+            serde_json::to_value(WORST_SERIES_SOURCE).unwrap(),
+            serde_json::json!({
+                "crate": env!("CARGO_PKG_NAME"),
+                "version": env!("CARGO_PKG_VERSION"),
+                "constant": "bars::R2_MIN_ACCEPTANCE",
             })
         );
     }
